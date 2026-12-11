@@ -53,7 +53,7 @@ public class CoralGateCommand {
         final String[] lines = {
                 "§7-----------------------------------------------------",
                 "",
-                config.getNormalPrefix() + "§f" + this.corePlugin.getPlatformProperties().getProperty("platform-version") + " | §7§o(" + this.corePlugin.getPlatformProperties().getProperty("core-version") + ")§r",
+                config.getNormalPrefix() + "§f" + this.corePlugin.getPlatformProperties().getProperty("platform-version") + " | §7§o(core: " + this.corePlugin.getPlatformProperties().getProperty("core-version") + ")§r",
                 "§7Made by XIII___ and Vagdedes2 with(out) love!",
                 "",
                 "§7Available commands:",
