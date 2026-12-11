@@ -21,6 +21,8 @@ package cloud.gteam.coralgate.update;
 import blue.endless.jankson.Jankson;
 import blue.endless.jankson.JsonObject;
 import cloud.gteam.coralgate.CorePlugin;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.nio.NioEventLoopGroup;
 import org.asynchttpclient.AsyncHttpClient;
 import org.asynchttpclient.Dsl;
 
@@ -32,6 +34,7 @@ public class UpdateChecker {
 
     private CompletableFuture<Boolean> updateCheckFuture = null;
 
+    private final EventLoopGroup eventLoopGroup;
     private final AsyncHttpClient httpClient;
     private final CorePlugin corePlugin;
     private final Jankson jankson;
@@ -41,9 +44,11 @@ public class UpdateChecker {
     public UpdateChecker(final CorePlugin corePlugin) {
         this.corePlugin = corePlugin;
         this.jankson = Jankson.builder().build();
+        this.eventLoopGroup = new NioEventLoopGroup();
         this.httpClient = Dsl.asyncHttpClient(Dsl.config()
                 .setConnectTimeout(3000)
                 .setRequestTimeout(3000)
+                .setEventLoopGroup(this.eventLoopGroup)
                 .build());
     }
 
@@ -131,6 +136,8 @@ public class UpdateChecker {
 
         } catch (final IOException e) {
             CorePlugin.getLogger().severe("Error closing UpdateChecker client: " + e.getMessage());
+        } finally {
+            this.eventLoopGroup.shutdownGracefully().awaitUninterruptibly();
         }
 
     }
