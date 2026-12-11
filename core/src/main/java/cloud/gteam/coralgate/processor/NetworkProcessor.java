@@ -159,8 +159,8 @@ public class NetworkProcessor implements PacketListener {
 
                 }
 
-                // Drop the packet if it's suspicious, close connection if it's invalid.
-                // Only if it's a LOGIN packet.
+            // Drop the packet if it's suspicious, close connection if it's invalid.
+            // Only if it's a LOGIN packet.
             } else if (wrapperHandshakingClientHandshake.getIntention() == WrapperHandshakingClientHandshake.ConnectionIntention.LOGIN
                     && wrapperHandshakingClientHandshake.getNextConnectionState() == ConnectionState.LOGIN) {
 
