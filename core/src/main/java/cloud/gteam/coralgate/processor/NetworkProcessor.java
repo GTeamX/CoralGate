@@ -203,10 +203,11 @@ public class NetworkProcessor implements PacketListener {
             if (sendForgedMOTD) {
 
                 // Custom logging based off port number.
-                //noinspection ExtractMethodRecommender
                 String reason = isInvalidPort
                         ? "Invalid port used by client."
-                        : "Suspicious port used by client.";
+                        : isSuspiciousPort
+                        ? "Suspicious port used by client."
+                        : "";
 
                 // Custom logging based off the factor (suspicious port/bad handshake).
                 reason = badHandshake
@@ -245,10 +246,11 @@ public class NetworkProcessor implements PacketListener {
             if (sendForgedPong) {
 
                 // Custom logging based off port number.
-                //noinspection ExtractMethodRecommender
                 String reason = isInvalidPort
                         ? "Invalid port used by client."
-                        : "Suspicious port used by client.";
+                        : isSuspiciousPort
+                        ? "Suspicious port used by client."
+                        : "";
 
                 // Custom logging based off the factor (suspicious port/bad handshake).
                 reason = badHandshake
@@ -609,11 +611,15 @@ public class NetworkProcessor implements PacketListener {
                 ? " Closing connection from "
                 : " Dropping packet from ";
 
-        // Log based if the connection should be closed or not.
-        if (closeConnection) {
-            CorePlugin.getLogger().severe(reason + messageComplement + inetSocketAddress + ". [C->S | " + packetReceiveEvent.getPacketType().getClass().getDeclaringClass().getSimpleName() + "." + packetTypeCommon.getName() + "]");
-        } else {
-            CorePlugin.getLogger().warning(reason + messageComplement + inetSocketAddress + ". [C->S | " + packetReceiveEvent.getPacketType().getClass().getDeclaringClass().getSimpleName() + "." + packetTypeCommon.getName() + "]");
+        // If a reason is specified, log based if the connection should be closed or not.
+        if (reason != null && !reason.isEmpty()) {
+
+            if (closeConnection) {
+                CorePlugin.getLogger().severe(reason + messageComplement + inetSocketAddress + ". [C->S | " + packetReceiveEvent.getPacketType().getClass().getDeclaringClass().getSimpleName() + "." + packetTypeCommon.getName() + "]");
+            } else {
+                CorePlugin.getLogger().warning(reason + messageComplement + inetSocketAddress + ". [C->S | " + packetReceiveEvent.getPacketType().getClass().getDeclaringClass().getSimpleName() + "." + packetTypeCommon.getName() + "]");
+            }
+
         }
 
         // Report IP to CoralGate's API.
@@ -624,8 +630,10 @@ public class NetworkProcessor implements PacketListener {
             packetReceiveEvent.getUser().closeConnection();
         }
 
-        // Clean up.
-        this.connectionState.remove(inetSocketAddress);
+        // Clean up only if a reason is specified. If it isn't, there could be another packet waiting for a specific state.
+        if (reason != null && !reason.isEmpty()) {
+            this.connectionState.remove(inetSocketAddress);
+        }
 
     }
 

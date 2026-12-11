@@ -79,7 +79,8 @@ public class APIManager {
         // Cache not available, fetch from API.
         return fetchFromApi(ipAddress).thenApply(result -> {
 
-            if (this.corePlugin.getConfigManager().getConfig().isAllowApiUsage()) {
+            // If the server is in test mode, bypass cache. This is useful for test scanning.
+            if (this.corePlugin.getConfigManager().getConfig().isAllowApiUsage() && !this.corePlugin.isTestMode()) {
                 this.ipCache.put(ipAddress, new CacheEntry(result));
             }
 
@@ -101,7 +102,8 @@ public class APIManager {
     public void checkIp(final String ipAddress) {
         fetchFromApi(ipAddress).thenApply(result -> {
 
-            if (this.corePlugin.getConfigManager().getConfig().isAllowApiUsage()) {
+            // If the server is in test mode, bypass cache. This is useful for test scanning.
+            if (this.corePlugin.getConfigManager().getConfig().isAllowApiUsage() && !this.corePlugin.isTestMode()) {
                 this.ipCache.put(ipAddress, new CacheEntry(result));
             }
 
