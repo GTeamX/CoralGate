@@ -87,6 +87,7 @@ public class NetworkProcessor implements PacketListener {
         final boolean isLoginSequencePacket = packetTypeCommon == PacketType.Handshaking.Client.HANDSHAKE
                 || packetTypeCommon == PacketType.Login.Client.LOGIN_START
                 || packetTypeCommon == PacketType.Login.Client.ENCRYPTION_RESPONSE
+                || packetTypeCommon == PacketType.Login.Client.OPTIONS_APPLIED
                 || packetTypeCommon == PacketType.Login.Client.LOGIN_SUCCESS_ACK;
 
         boolean isInvalidProtocol = false;
@@ -386,12 +387,24 @@ public class NetworkProcessor implements PacketListener {
 
         }
 
-        // After login start has passed and the server sent an encryption request. This is only for servers that are in online mode.
+        // After login start has passed and the server sent an encryption request, or LOGIN_START if offline mode. This is only for servers that are in online mode.
         if (packetTypeCommon == PacketType.Login.Client.ENCRYPTION_RESPONSE && this.corePlugin.isOnlineMode()) {
 
             // Validate state against certain conditions: previous ENCRYPTION_REQUEST.
             // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
             verifyAndTransitionState(packetReceiveEvent, inetSocketAddress, ipAddress, packetTypeCommon, PacketType.Login.Server.ENCRYPTION_REQUEST, packetTypeCommon, "Missing login start procedure.");
+
+            // Block further logic.
+            return;
+
+        }
+
+        // After the client applied the server sent options. This only applies to 26.4+ clients and 26.4+ clients while the server is in online mode.
+        if (packetTypeCommon == PacketType.Login.Client.OPTIONS_APPLIED) {
+
+            // Validate state against certain conditions: previous APPLY_OPTIONS.
+            // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
+            verifyAndTransitionState(packetReceiveEvent, inetSocketAddress, ipAddress, packetTypeCommon, PacketType.Login.Server.APPLY_OPTIONS, packetTypeCommon, "Missing apply options.");
 
             // Block further logic.
             return;
@@ -442,6 +455,7 @@ public class NetworkProcessor implements PacketListener {
         }
 
         final String ipAddress = inetSocketAddress.getHostString();
+        final User packetUser = packetSendEvent.getUser();
         final PacketTypeCommon packetTypeCommon = packetSendEvent.getPacketType();
 
         // Whitelisted packets.
@@ -461,21 +475,43 @@ public class NetworkProcessor implements PacketListener {
 
         }
 
-        // Client should have sent the encryption response (if online mode).
+        // APPLY_OPTIONS is only triggered if the server is in online-mode, due to encryption request/response.
+        // Client has sent their encryption response (if online mode), send them the options to apply.
+        if (packetTypeCommon == PacketType.Login.Server.APPLY_OPTIONS) {
+
+            // Validate state against certain conditions: previous ENCRYPTION_RESPONSE.
+            // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
+            verifyAndTransitionState(packetSendEvent, inetSocketAddress, ipAddress, packetTypeCommon, PacketType.Login.Client.ENCRYPTION_RESPONSE, packetTypeCommon, "Missing encryption response.");
+
+            // Block further logic.
+            return;
+
+        }
+
+        // Client should have sent the encryption response (if online mode) or applied options (if 26.4+).
         // The compression level can be set to -1 (disabled) on proxies for less network/cpu overhead.
         if (packetTypeCommon == PacketType.Login.Server.SET_COMPRESSION && this.corePlugin.getCompressionThreshold() >= 0) {
 
-            // Offline servers do not have encryption, the previous packet is therefore simply LOGIN_START.
+            //noinspection ExtractMethodRecommender
+            final boolean useOptionsApplied = PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_26_4)
+                    || (PacketEvents.getAPI().getInjector().isProxy()
+                    && packetUser.getClientVersion().isNewerThanOrEquals(ClientVersion.V_26_4));
+
+            // This only applies to 26.4+ servers and 26.4+ clients else offline servers do not have encryption, the previous packet is therefore simply LOGIN_START.
             final PacketTypeCommon requiredPacketTypeCommon = this.corePlugin.isOnlineMode()
-                    ? PacketType.Login.Client.ENCRYPTION_RESPONSE
+                    ? useOptionsApplied
+                        ? PacketType.Login.Client.OPTIONS_APPLIED
+                        : PacketType.Login.Client.ENCRYPTION_RESPONSE
                     : PacketType.Login.Client.LOGIN_START;
 
             // Determine proper message based off previous statement.
-            final String reason = requiredPacketTypeCommon == PacketType.Login.Client.ENCRYPTION_RESPONSE
-                    ? "encryption response."
-                    : "login start procedure.";
+            final String reason = requiredPacketTypeCommon == PacketType.Login.Client.OPTIONS_APPLIED
+                    ? "options applied."
+                    : this.corePlugin.isOnlineMode()
+                        ? "encryption response"
+                        : "login start procedure";
 
-            // Validate state against certain conditions: previous ENCRYPTION_RESPONSE (if online mode) else LOGIN_START.
+            // Validate state against certain conditions: previous OPTIONS_APPLIED (if 26.4+ AND online mode) else ENCRYPTION_RESPONSE (if online mode) else LOGIN_START.
             // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
             verifyAndTransitionState(packetSendEvent, inetSocketAddress, ipAddress, packetTypeCommon, requiredPacketTypeCommon, packetTypeCommon, "Missing " + reason);
 
@@ -486,12 +522,19 @@ public class NetworkProcessor implements PacketListener {
 
         if (packetTypeCommon == PacketType.Login.Server.LOGIN_SUCCESS) {
 
-            // If it's an online server with compression: SET_COMPRESSION.
-            // If it's an online server WITHOUT compression: ENCRYPTION_RESPONSE.
             //noinspection ExtractMethodRecommender
+            final boolean useOptionsApplied = PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_26_4)
+                    || (PacketEvents.getAPI().getInjector().isProxy()
+                    && packetUser.getClientVersion().isNewerThanOrEquals(ClientVersion.V_26_4));
+
+            // If it's an online server with compression: SET_COMPRESSION.
+            // If it's an online server WITHOUT compression: ENCRYPTION_RESPONSE
+            // If it's an online server WITHOUT compression and 26.4+: OPTIONS_APPLIED
             final PacketTypeCommon onlineModePreviousStatus = this.corePlugin.getCompressionThreshold() >= 0
                     ? PacketType.Login.Server.SET_COMPRESSION
-                    : PacketType.Login.Client.ENCRYPTION_RESPONSE;
+                    : useOptionsApplied
+                        ? PacketType.Login.Client.OPTIONS_APPLIED
+                        : PacketType.Login.Client.ENCRYPTION_RESPONSE;
 
             // If it's an offline server with compression: SET_COMPRESSION.
             // If it's an offline server WITHOUT compression: LOGIN_START.
@@ -736,6 +779,7 @@ public class NetworkProcessor implements PacketListener {
                 // Determine regex based on server type.
                 // If it's directly running on a backend, it's safe to assume the server version is used in the kick message.
                 // However, on Velocity this isn't the case.
+                //noinspection ExtractMethodRecommender
                 final String versionRegex = (PacketEvents.getAPI().getInjector().isProxy()
                         ? "\\d.*"
                         : PacketEvents.getAPI().getServerManager().getVersion().getReleaseName().replace(".", "\\.") + ".*");
