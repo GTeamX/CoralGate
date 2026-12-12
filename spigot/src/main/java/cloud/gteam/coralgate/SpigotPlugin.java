@@ -32,6 +32,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
 import revxrsal.commands.Lamp;
 import revxrsal.commands.bukkit.BukkitLamp;
+import revxrsal.commands.bukkit.BukkitLampConfig;
 import revxrsal.commands.bukkit.actor.BukkitCommandActor;
 
 import java.util.Properties;
@@ -79,8 +80,10 @@ public final class SpigotPlugin extends JavaPlugin {
         // Load core.
         this.corePlugin.onEnable(this.getLogger(), getDataFolder(), Bukkit.getOnlineMode(), "server.properties", platformProperties, new SpigotNettyResponder());
 
-        // Load commands.
-        final Lamp<BukkitCommandActor> bukkitCommandActor = BukkitLamp.builder(this)
+        // Load commands with disabled Brigadier support.
+        final Lamp<BukkitCommandActor> bukkitCommandActor = BukkitLamp.builder(BukkitLampConfig.builder(this)
+                        .disableBrigadier()
+                        .build())
                 .permissionFactory(new PermissionFactory(new SpigotPermissionChecker()))
                 .build();
         bukkitCommandActor.register(new CoralGateCommand(this.corePlugin));

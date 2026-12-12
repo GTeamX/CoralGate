@@ -35,7 +35,7 @@ If you wish to get support, test or have any questions about CoralGate, make sur
 
 CoralGate supports a wide range of Minecraft server implementations.
 
-| Platform       | 1.8.x | 1.9.x – 1.15.x | 1.16.x – 1.20.x | 1.21.x | 26.x | &gt; 26.3 |
+| Platform       | 1.8.x | 1.9.x – 1.15.x | 1.16.x – 1.20.x | 1.21.x | 26.x | &gt; 26.4 |
 |----------------|:-----:|:--------------:|:---------------:|:------:|:----:|:---------:|
 | **Spigot**     |  ⚠️   |       ✅        |        ✅        |   ✅    |  ✅   |     ❓     |
 | **Paper**      |   ✅   |       ✅        |       ⚠️        |   ✅    |  ✅   |     ❓     |
