@@ -36,7 +36,6 @@ import com.github.retrooper.packetevents.wrapper.configuration.server.WrapperCon
 import com.github.retrooper.packetevents.wrapper.handshaking.client.WrapperHandshakingClientHandshake;
 import com.github.retrooper.packetevents.wrapper.login.client.WrapperLoginClientLoginStart;
 import com.github.retrooper.packetevents.wrapper.login.server.WrapperLoginServerDisconnect;
-import com.github.retrooper.packetevents.wrapper.login.server.WrapperLoginServerLoginSuccess;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDisconnect;
 import com.github.retrooper.packetevents.wrapper.status.client.WrapperStatusClientPing;
 import com.github.retrooper.packetevents.wrapper.status.server.WrapperStatusServerPong;
@@ -88,6 +87,7 @@ public class NetworkProcessor implements PacketListener {
         final boolean isLoginSequencePacket = packetTypeCommon == PacketType.Handshaking.Client.HANDSHAKE
                 || packetTypeCommon == PacketType.Login.Client.LOGIN_START
                 || packetTypeCommon == PacketType.Login.Client.ENCRYPTION_RESPONSE
+                || packetTypeCommon == PacketType.Login.Client.OPTIONS_APPLIED
                 || packetTypeCommon == PacketType.Login.Client.LOGIN_SUCCESS_ACK;
 
         boolean isInvalidProtocol = false;
@@ -160,8 +160,8 @@ public class NetworkProcessor implements PacketListener {
 
                 }
 
-                // Drop the packet if it's suspicious, close connection if it's invalid.
-                // Only if it's a LOGIN packet.
+            // Drop the packet if it's suspicious, close connection if it's invalid.
+            // Only if it's a LOGIN packet.
             } else if (wrapperHandshakingClientHandshake.getIntention() == WrapperHandshakingClientHandshake.ConnectionIntention.LOGIN
                     && wrapperHandshakingClientHandshake.getNextConnectionState() == ConnectionState.LOGIN) {
 
@@ -204,10 +204,11 @@ public class NetworkProcessor implements PacketListener {
             if (sendForgedMOTD) {
 
                 // Custom logging based off port number.
-                //noinspection ExtractMethodRecommender
                 String reason = isInvalidPort
                         ? "Invalid port used by client."
-                        : "Suspicious port used by client.";
+                        : isSuspiciousPort
+                        ? "Suspicious port used by client."
+                        : "";
 
                 // Custom logging based off the factor (suspicious port/bad handshake).
                 reason = badHandshake
@@ -246,10 +247,11 @@ public class NetworkProcessor implements PacketListener {
             if (sendForgedPong) {
 
                 // Custom logging based off port number.
-                //noinspection ExtractMethodRecommender
                 String reason = isInvalidPort
                         ? "Invalid port used by client."
-                        : "Suspicious port used by client.";
+                        : isSuspiciousPort
+                        ? "Suspicious port used by client."
+                        : "";
 
                 // Custom logging based off the factor (suspicious port/bad handshake).
                 reason = badHandshake
@@ -332,60 +334,51 @@ public class NetworkProcessor implements PacketListener {
             // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
             verifyAndTransitionState(packetReceiveEvent, inetSocketAddress, ipAddress, packetTypeCommon, PacketType.Handshaking.Client.HANDSHAKE, packetTypeCommon, "Missing proper handshake.");
 
-            // This only works on Spigot/Paper due to a bug on BungeeCord/Velocity with packetevents.
-            // Proxies pass the API check when reaching "LOGIN_SUCCESS (S->C). It's the only place where it will work like LOGIN_START.
-            // Note: this does cause information about ENCRYPTION_REQUEST and SET_COMPRESSION to leak towards the player...
-            // See issues: https://github.com/GTeamX/CoralGate/issues/34 and https://github.com/retrooper/packetevents/issues/1465
-            // TODO: find better solution/fix PE issue
-            if (!PacketEvents.getAPI().getInjector().isProxy()) {
+            // The state validation failed, no need to run a check against the API.
+            if (packetReceiveEvent.isCancelled()) {
+                return; // Block further logic.
+            }
 
-                // The state validation failed, no need to run a check against the API.
-                if (packetReceiveEvent.isCancelled()) {
-                    return; // Block further logic.
+            // Either if health checking is disabled or if the API is truly healthy.
+            if (!this.corePlugin.getConfigManager().getConfig().isApiHealthCheck() || this.corePlugin.getApiManager().isHealthy()) {
+
+                // Cancel the packet to send it later.
+                packetReceiveEvent.setCancelled(true);
+
+                // Cache wrapper and data to reconstruct and send it back later.
+                final WrapperLoginClientLoginStart wrapperLoginClientLoginStart = new WrapperLoginClientLoginStart(packetReceiveEvent);
+
+                // Cache username, it's being used twice. Save some CPU for the rest of us!!!1111!!1!1!
+                final String username = wrapperLoginClientLoginStart.getUsername();
+
+                // Filter debug usernames.
+                if (username.startsWith("Player")) {
+
+                    // Log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
+                    log(packetReceiveEvent, inetSocketAddress, ipAddress, packetTypeCommon, "Bot-like username pattern detected.", true);
+
+                    // The connection is closed and the packet dropped, no need to run a check against the API.
+                    // Block further logic.
+                    return;
+
                 }
 
-                // Either if health checking is disabled or if the API is truly healthy.
-                if (!this.corePlugin.getConfigManager().getConfig().isApiHealthCheck() || this.corePlugin.getApiManager().isHealthy()) {
+                // Fetch API async.
+                this.corePlugin.getApiManager().isIpBlocked(ipAddress).thenAccept(blocked -> {
 
-                    // Cancel the packet to send it later.
-                    packetReceiveEvent.setCancelled(true);
-
-                    // Cache wrapper and data to reconstruct and send it back later.
-                    final WrapperLoginClientLoginStart wrapperLoginClientLoginStart = new WrapperLoginClientLoginStart(packetReceiveEvent);
-
-                    // Cache username, it's being used twice. Save some CPU for the rest of us!!!1111!!1!1!
-                    final String username = wrapperLoginClientLoginStart.getUsername();
-
-                    // Filter debug usernames.
-                    if (username.startsWith("Player")) {
+                    if (blocked) {
 
                         // Log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
-                        log(packetReceiveEvent, inetSocketAddress, ipAddress, packetTypeCommon, "Bot-like username pattern detected.", true);
+                        log(packetReceiveEvent, inetSocketAddress, ipAddress, packetTypeCommon, "IP is blocked by the API.", true);
 
-                        // The connection is closed and the packet dropped, no need to run a check against the API.
-                        // Block further logic.
-                        return;
+                    } else {
+
+                        // Process the packet again, the player is verified by the API.
+                        packetUser.receivePacketSilently(new WrapperLoginClientLoginStart(wrapperLoginClientLoginStart.getClientVersion(), username, wrapperLoginClientLoginStart.getSignatureData().orElse(null), wrapperLoginClientLoginStart.getPlayerUUID().orElse(null)));
 
                     }
 
-                    // Fetch API async.
-                    this.corePlugin.getApiManager().isIpBlocked(ipAddress).thenAccept(blocked -> {
-
-                        if (blocked) {
-
-                            // Log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
-                            log(packetReceiveEvent, inetSocketAddress, ipAddress, packetTypeCommon, "IP is blocked by the API.", true);
-
-                        } else {
-
-                            // Process the packet again, the player is verified by the API.
-                            packetUser.receivePacketSilently(new WrapperLoginClientLoginStart(wrapperLoginClientLoginStart.getClientVersion(), username, wrapperLoginClientLoginStart.getSignatureData().orElse(null), wrapperLoginClientLoginStart.getPlayerUUID().orElse(null)));
-
-                        }
-
-                    });
-
-                }
+                });
 
             }
 
@@ -394,12 +387,24 @@ public class NetworkProcessor implements PacketListener {
 
         }
 
-        // After login start has passed and the server sent an encryption request. This is only for servers that are in online mode.
+        // After login start has passed and the server sent an encryption request, or LOGIN_START if offline mode. This is only for servers that are in online mode.
         if (packetTypeCommon == PacketType.Login.Client.ENCRYPTION_RESPONSE && this.corePlugin.isOnlineMode()) {
 
             // Validate state against certain conditions: previous ENCRYPTION_REQUEST.
             // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
             verifyAndTransitionState(packetReceiveEvent, inetSocketAddress, ipAddress, packetTypeCommon, PacketType.Login.Server.ENCRYPTION_REQUEST, packetTypeCommon, "Missing login start procedure.");
+
+            // Block further logic.
+            return;
+
+        }
+
+        // After the client applied the server sent options. This only applies to 26.4+ clients and 26.4+ clients while the server is in online mode.
+        if (packetTypeCommon == PacketType.Login.Client.OPTIONS_APPLIED) {
+
+            // Validate state against certain conditions: previous APPLY_OPTIONS.
+            // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
+            verifyAndTransitionState(packetReceiveEvent, inetSocketAddress, ipAddress, packetTypeCommon, PacketType.Login.Server.APPLY_OPTIONS, packetTypeCommon, "Missing apply options.");
 
             // Block further logic.
             return;
@@ -450,6 +455,7 @@ public class NetworkProcessor implements PacketListener {
         }
 
         final String ipAddress = inetSocketAddress.getHostString();
+        final User packetUser = packetSendEvent.getUser();
         final PacketTypeCommon packetTypeCommon = packetSendEvent.getPacketType();
 
         // Whitelisted packets.
@@ -469,21 +475,43 @@ public class NetworkProcessor implements PacketListener {
 
         }
 
-        // Client should have sent the encryption response (if online mode).
+        // APPLY_OPTIONS is only triggered if the server is in online-mode, due to encryption request/response.
+        // Client has sent their encryption response (if online mode), send them the options to apply.
+        if (packetTypeCommon == PacketType.Login.Server.APPLY_OPTIONS) {
+
+            // Validate state against certain conditions: previous ENCRYPTION_RESPONSE.
+            // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
+            verifyAndTransitionState(packetSendEvent, inetSocketAddress, ipAddress, packetTypeCommon, PacketType.Login.Client.ENCRYPTION_RESPONSE, packetTypeCommon, "Missing encryption response.");
+
+            // Block further logic.
+            return;
+
+        }
+
+        // Client should have sent the encryption response (if online mode) or applied options (if 26.4+).
         // The compression level can be set to -1 (disabled) on proxies for less network/cpu overhead.
         if (packetTypeCommon == PacketType.Login.Server.SET_COMPRESSION && this.corePlugin.getCompressionThreshold() >= 0) {
 
-            // Offline servers do not have encryption, the previous packet is therefore simply LOGIN_START.
+            //noinspection ExtractMethodRecommender
+            final boolean useOptionsApplied = PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_26_4)
+                    || (PacketEvents.getAPI().getInjector().isProxy()
+                    && packetUser.getClientVersion().isNewerThanOrEquals(ClientVersion.V_26_4));
+
+            // This only applies to 26.4+ servers and 26.4+ clients else offline servers do not have encryption, the previous packet is therefore simply LOGIN_START.
             final PacketTypeCommon requiredPacketTypeCommon = this.corePlugin.isOnlineMode()
-                    ? PacketType.Login.Client.ENCRYPTION_RESPONSE
+                    ? useOptionsApplied
+                        ? PacketType.Login.Client.OPTIONS_APPLIED
+                        : PacketType.Login.Client.ENCRYPTION_RESPONSE
                     : PacketType.Login.Client.LOGIN_START;
 
             // Determine proper message based off previous statement.
-            final String reason = requiredPacketTypeCommon == PacketType.Login.Client.ENCRYPTION_RESPONSE
-                    ? "encryption response."
-                    : "login start procedure.";
+            final String reason = requiredPacketTypeCommon == PacketType.Login.Client.OPTIONS_APPLIED
+                    ? "options applied."
+                    : this.corePlugin.isOnlineMode()
+                        ? "encryption response"
+                        : "login start procedure";
 
-            // Validate state against certain conditions: previous ENCRYPTION_RESPONSE (if online mode) else LOGIN_START.
+            // Validate state against certain conditions: previous OPTIONS_APPLIED (if 26.4+ AND online mode) else ENCRYPTION_RESPONSE (if online mode) else LOGIN_START.
             // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
             verifyAndTransitionState(packetSendEvent, inetSocketAddress, ipAddress, packetTypeCommon, requiredPacketTypeCommon, packetTypeCommon, "Missing " + reason);
 
@@ -494,12 +522,19 @@ public class NetworkProcessor implements PacketListener {
 
         if (packetTypeCommon == PacketType.Login.Server.LOGIN_SUCCESS) {
 
-            // If it's an online server with compression: SET_COMPRESSION.
-            // If it's an online server WITHOUT compression: ENCRYPTION_RESPONSE.
             //noinspection ExtractMethodRecommender
+            final boolean useOptionsApplied = PacketEvents.getAPI().getServerManager().getVersion().isNewerThanOrEquals(ServerVersion.V_26_4)
+                    || (PacketEvents.getAPI().getInjector().isProxy()
+                    && packetUser.getClientVersion().isNewerThanOrEquals(ClientVersion.V_26_4));
+
+            // If it's an online server with compression: SET_COMPRESSION.
+            // If it's an online server WITHOUT compression: ENCRYPTION_RESPONSE
+            // If it's an online server WITHOUT compression and 26.4+: OPTIONS_APPLIED
             final PacketTypeCommon onlineModePreviousStatus = this.corePlugin.getCompressionThreshold() >= 0
                     ? PacketType.Login.Server.SET_COMPRESSION
-                    : PacketType.Login.Client.ENCRYPTION_RESPONSE;
+                    : useOptionsApplied
+                        ? PacketType.Login.Client.OPTIONS_APPLIED
+                        : PacketType.Login.Client.ENCRYPTION_RESPONSE;
 
             // If it's an offline server with compression: SET_COMPRESSION.
             // If it's an offline server WITHOUT compression: LOGIN_START.
@@ -515,44 +550,6 @@ public class NetworkProcessor implements PacketListener {
             // Validate state against certain conditions: previous SET_COMPRESSION (if above 0) else ENCRYPTION_RESPONSE (if online mode) else LOGIN_START.
             // If something is wrong, log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
             verifyAndTransitionState(packetSendEvent, inetSocketAddress, ipAddress, packetTypeCommon, requiredPacketTypeCommon, packetTypeCommon, "Missing set compression procedure.");
-
-            // This fix is really only for proxies. The API check run way earlier for the Spigot/Paper versions.
-            if (PacketEvents.getAPI().getInjector().isProxy()) {
-
-                // The state validation failed, no need to run a check against the API.
-                if (packetSendEvent.isCancelled()) {
-                    return; // Block further logic.
-                }
-
-                // Either if health checking is disabled or if the API is truly healthy.
-                if (!this.corePlugin.getConfigManager().getConfig().isApiHealthCheck() || this.corePlugin.getApiManager().isHealthy()) {
-
-                    // Cancel the packet to send it later.
-                    packetSendEvent.setCancelled(true);
-
-                    // Cache wrapper and data to reconstruct and send it back later.
-                    final WrapperLoginServerLoginSuccess wrapperLoginServerLoginSuccess = new WrapperLoginServerLoginSuccess(packetSendEvent);
-
-                    // Fetch API async.
-                    this.corePlugin.getApiManager().isIpBlocked(ipAddress).thenAccept(blocked -> {
-
-                        if (blocked) {
-
-                            // Log the violation, report the IP to CoralGate API, cancel the packet and close the connection.
-                            log(packetSendEvent, inetSocketAddress, ipAddress, packetTypeCommon, "IP is blocked by the API.");
-
-                        } else {
-
-                            // Process the packet again, the player is verified by the API.
-                            packetSendEvent.getUser().sendPacketSilently(new WrapperLoginServerLoginSuccess(wrapperLoginServerLoginSuccess.getUserProfile(), wrapperLoginServerLoginSuccess.getSessionId(), wrapperLoginServerLoginSuccess.isStrictErrorHandling()));
-
-                        }
-
-                    });
-
-                }
-
-            }
 
             // Block further logic.
             return;
@@ -657,11 +654,15 @@ public class NetworkProcessor implements PacketListener {
                 ? " Closing connection from "
                 : " Dropping packet from ";
 
-        // Log based if the connection should be closed or not.
-        if (closeConnection) {
-            CorePlugin.getLogger().severe(reason + messageComplement + inetSocketAddress + ". [C->S | " + packetReceiveEvent.getPacketType().getClass().getDeclaringClass().getSimpleName() + "." + packetTypeCommon.getName() + "]");
-        } else {
-            CorePlugin.getLogger().warning(reason + messageComplement + inetSocketAddress + ". [C->S | " + packetReceiveEvent.getPacketType().getClass().getDeclaringClass().getSimpleName() + "." + packetTypeCommon.getName() + "]");
+        // If a reason is specified, log based if the connection should be closed or not.
+        if (reason != null && !reason.isEmpty()) {
+
+            if (closeConnection) {
+                CorePlugin.getLogger().severe(reason + messageComplement + inetSocketAddress + ". [C->S | " + packetReceiveEvent.getPacketType().getClass().getDeclaringClass().getSimpleName() + "." + packetTypeCommon.getName() + "]");
+            } else {
+                CorePlugin.getLogger().warning(reason + messageComplement + inetSocketAddress + ". [C->S | " + packetReceiveEvent.getPacketType().getClass().getDeclaringClass().getSimpleName() + "." + packetTypeCommon.getName() + "]");
+            }
+
         }
 
         // Report IP to CoralGate's API.
@@ -672,8 +673,10 @@ public class NetworkProcessor implements PacketListener {
             packetReceiveEvent.getUser().closeConnection();
         }
 
-        // Clean up.
-        this.connectionState.remove(inetSocketAddress);
+        // Clean up only if a reason is specified. If it isn't, there could be another packet waiting for a specific state.
+        if (reason != null && !reason.isEmpty()) {
+            this.connectionState.remove(inetSocketAddress);
+        }
 
     }
 
@@ -776,6 +779,7 @@ public class NetworkProcessor implements PacketListener {
                 // Determine regex based on server type.
                 // If it's directly running on a backend, it's safe to assume the server version is used in the kick message.
                 // However, on Velocity this isn't the case.
+                //noinspection ExtractMethodRecommender
                 final String versionRegex = (PacketEvents.getAPI().getInjector().isProxy()
                         ? "\\d.*"
                         : PacketEvents.getAPI().getServerManager().getVersion().getReleaseName().replace(".", "\\.") + ".*");

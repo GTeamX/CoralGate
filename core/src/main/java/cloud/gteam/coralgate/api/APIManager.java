@@ -22,6 +22,8 @@ import blue.endless.jankson.Jankson;
 import blue.endless.jankson.JsonElement;
 import blue.endless.jankson.JsonObject;
 import cloud.gteam.coralgate.CorePlugin;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.nio.NioEventLoopGroup;
 import org.asynchttpclient.AsyncHttpClient;
 import org.asynchttpclient.Dsl;
 import org.asynchttpclient.Response;
@@ -40,6 +42,7 @@ public class APIManager {
 
     private final Set<CompletableFuture<?>> pendingFutures = ConcurrentHashMap.newKeySet();
 
+    private final EventLoopGroup eventLoopGroup;
     private final AsyncHttpClient httpClient;
     private final Map<String, CacheEntry> ipCache = new ConcurrentHashMap<>();
     private final long cacheTime;
@@ -52,10 +55,12 @@ public class APIManager {
     public APIManager(final CorePlugin corePlugin) {
         this.corePlugin = corePlugin;
         this.cacheTime = TimeUnit.MINUTES.toMillis(this.corePlugin.getConfigManager().getConfig().getApiCacheTime());
+        this.eventLoopGroup = new NioEventLoopGroup();
         this.httpClient = Dsl.asyncHttpClient(Dsl.config()
                 .setConnectTimeout(3000)
                 .setRequestTimeout(3000)
                 .setReadTimeout(3000)
+                .setEventLoopGroup(this.eventLoopGroup)
                 .build());
         this.baseUrl = this.corePlugin.getConfigManager().getConfig().getApiHost() + this.corePlugin.getConfigManager().getConfig().getApiVersion() + "/";
         this.jankson = Jankson.builder().build();
@@ -74,7 +79,8 @@ public class APIManager {
         // Cache not available, fetch from API.
         return fetchFromApi(ipAddress).thenApply(result -> {
 
-            if (this.corePlugin.getConfigManager().getConfig().isAllowApiUsage()) {
+            // If the server is in test mode, bypass cache. This is useful for test scanning.
+            if (this.corePlugin.getConfigManager().getConfig().isAllowApiUsage() && !this.corePlugin.isTestMode()) {
                 this.ipCache.put(ipAddress, new CacheEntry(result));
             }
 
@@ -96,7 +102,8 @@ public class APIManager {
     public void checkIp(final String ipAddress) {
         fetchFromApi(ipAddress).thenApply(result -> {
 
-            if (this.corePlugin.getConfigManager().getConfig().isAllowApiUsage()) {
+            // If the server is in test mode, bypass cache. This is useful for test scanning.
+            if (this.corePlugin.getConfigManager().getConfig().isAllowApiUsage() && !this.corePlugin.isTestMode()) {
                 this.ipCache.put(ipAddress, new CacheEntry(result));
             }
 
@@ -194,7 +201,7 @@ public class APIManager {
 
         final String healthUrl = this.baseUrl + "0.0.0.0";
 
-        return this.httpClient.prepareGet(healthUrl)
+        final CompletableFuture<Boolean> future = this.httpClient.prepareGet(healthUrl)
                 .setHeader("User-Agent", "CoralGate-Plugin/" + this.corePlugin.getPlatformProperties().getProperty("platform-version") + "/" + this.corePlugin.getPlatformProperties().getProperty("platform-name") + "/health (Minecraft Server)")
                 .execute()
                 .toCompletableFuture()
@@ -231,6 +238,12 @@ public class APIManager {
 
                 });
 
+        // Keep track of requests to cleanly clear them on shutdown.
+        this.pendingFutures.add(future);
+        future.whenComplete((res, exception) -> this.pendingFutures.remove(future));
+
+        return future;
+
     }
 
     public void shutdown() {
@@ -245,6 +258,7 @@ public class APIManager {
         }
 
         this.pendingFutures.clear();
+        this.ipCache.clear();
 
         try {
 
@@ -254,6 +268,8 @@ public class APIManager {
 
         } catch (final IOException e) {
             CorePlugin.getLogger().severe("Couldn't close AsyncHttpClient. See error: " + e.getMessage());
+        } finally {
+            this.eventLoopGroup.shutdownGracefully().awaitUninterruptibly();
         }
 
     }
