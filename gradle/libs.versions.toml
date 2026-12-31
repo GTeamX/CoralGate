@@ -2,7 +2,7 @@
 coreVersion = "0.6.0"
 
 packetevents = "2.15.0"
-lamp = "4.0.1"
+lamp = "4.0.2"
 bstats = "3.2.1"
 
 jankson = "1.2.3"
